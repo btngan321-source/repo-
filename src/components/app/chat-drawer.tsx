@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { Search, Send, Paperclip, Smile, Image, FileText, Mic, Play, X, Reply, ExternalLink, MessageSquare } from "lucide-react";
+import { Search, Send, Paperclip, Smile, Image as ImageIcon, FileText, Mic, Play, X, Reply, ExternalLink, MessageSquare } from "lucide-react";
 
 const waveformKeyframes = `
 @keyframes waveform-bar {
@@ -185,8 +185,8 @@ export function ChatDrawer({ onClose }: { onClose: () => void }) {
                           <span className="text-[11px] text-muted-foreground">0:42</span>
                         </div>
                       ) : m.kind === "image" ? (
-                        <div className="rounded-2xl overflow-hidden bg-subtle grid place-items-center border border-border">
-                          <img src="/placeholder.svg" alt="" className="max-w-48 max-h-48 object-contain" />
+                        <div className="rounded-2xl overflow-hidden bg-gradient-to-br from-primary/20 to-accent border border-border w-48 h-48 grid place-items-center">
+                          <ImageIcon className="size-8 text-muted-foreground/50" />
                         </div>
                       ) : isEmoji ? (
                         <div className={getEmojiSize(emojiCount)}>{m.text}</div>
@@ -238,7 +238,7 @@ export function ChatDrawer({ onClose }: { onClose: () => void }) {
                 <Paperclip className="size-3.5" />
               </button>
               <button className="size-8 rounded-lg hover:bg-accent grid place-items-center text-muted-foreground shrink-0">
-                <Image className="size-3.5" />
+                <ImageIcon className="size-3.5" />
               </button>
               <button className="size-8 rounded-lg hover:bg-accent grid place-items-center text-muted-foreground shrink-0">
                 <FileText className="size-3.5" />
