@@ -116,7 +116,7 @@ export default function Messages() {
   };
 
   return (
-    <div className="flex flex-1 min-h-0 h-dvh">
+    <div className="flex flex-1 min-h-0">
       {/* Chat list */}
       <aside className="w-72 shrink-0 border-l border-border flex flex-col min-h-0 bg-card/20">
         <div className="shrink-0 p-3 border-b border-border space-y-2">
