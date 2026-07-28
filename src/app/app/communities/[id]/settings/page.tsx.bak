@@ -1,0 +1,1502 @@
+"use client";
+
+import { useState, useEffect, useRef } from "react";
+import { useParams } from "next/navigation";
+import { PageHeader } from "@/components/app/page-header";
+import { cn } from "@/lib/utils";
+import { communityData } from "@/lib/ripple-data";
+import {
+  Settings, Hash, Volume2, Shield, Users, Bell, Eye, KeyRound,
+  Plus, X, Lock, Globe, Edit3, Trash2, ChevronDown, Crown, Star,
+  MessageSquare, Mic, Camera, Link, Smile, Paperclip, Monitor, Flag,
+  BarChart3, TrendingUp, GripVertical, Ban, AlertTriangle, RotateCcw, Activity,
+} from "lucide-react";
+
+const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+
+async function api(path: string, opts?: RequestInit) {
+  const res = await fetch(`${API}${path}`, {
+    credentials: "include",
+    headers: { "Content-Type": "application/json", ...opts?.headers },
+    ...opts,
+  });
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
+type Channel = { id: string; name: string; type: "text" | "voice"; group: string; unread?: number };
+
+type Permission = { id: string; label: string; desc: string };
+const permGroups: { label: string; icon: typeof Shield; perms: Permission[] }[] = [
+  { label: "عامة", icon: Shield, perms: [
+    { id: "manage_server", label: "إدارة السيرفر", desc: "تعديل إعدادات المجتمع" },
+    { id: "manage_roles", label: "إدارة الرتب", desc: "إنشاء وتعديل وحذف الرتب" },
+    { id: "view_audit", label: "سجل التدقيق", desc: "مشاهدة سجل الإجراءات" },
+    { id: "kick", label: "طرد الأعضاء", desc: "طرد الأعضاء من المجتمع" },
+    { id: "ban", label: "حظر الأعضاء", desc: "حظر الأعضاء بشكل دائم" },
+  ]},
+  { label: "الرسائل", icon: MessageSquare, perms: [
+    { id: "send_msgs", label: "إرسال الرسائل", desc: "الكتابة في القنوات النصية" },
+    { id: "read_history", label: "قراءة التاريخ", desc: "مشاهدة الرسائل القديمة" },
+    { id: "manage_msgs", label: "إدارة الرسائل", desc: "حذف وتثبيت الرسائل" },
+    { id: "embed_links", label: "الروابط المضمنة", desc: "إرسال روابط مع معاينة" },
+    { id: "add_reactions", label: "إضافة تفاعلات", desc: "إضافة ردود فعل للرسائل" },
+    { id: "attach_files", label: "رفع الملفات", desc: "إرفاق صور وملفات" },
+  ]},
+  { label: "الصوتي", icon: Mic, perms: [
+    { id: "connect", label: "الاتصال", desc: "الدخول إلى القنوات الصوتية" },
+    { id: "speak", label: "التحدث", desc: "استخدام الميكروفون" },
+    { id: "video", label: "الكاميرا", desc: "تشغيل الكاميرا في المكالمات" },
+    { id: "stream", label: "مشاركة الشاشة", desc: "بث سطح المكتب" },
+    { id: "mute_members", label: "كتم الأعضاء", desc: "كتم صوت أعضاء آخرين" },
+    { id: "move_members", label: "نقل الأعضاء", desc: "نقل بين القنوات الصوتية" },
+  ]},
+  { label: "القنوات", icon: Hash, perms: [
+    { id: "create_channels", label: "إنشاء قنوات", desc: "إضافة قنوات جديدة" },
+    { id: "manage_channels", label: "إدارة القنوات", desc: "تعديل وحذف القنوات" },
+    { id: "manage_perms", label: "إدارة الصلاحيات", desc: "تعديل صلاحيات القنوات" },
+  ]},
+];
+
+const allPermIds = permGroups.flatMap(g => g.perms.map(p => p.id));
+
+const defaultRolePerms: Record<string, string[]> = {
+  مالك: allPermIds,
+  مشرف: ["manage_server","view_audit","kick","ban","send_msgs","read_history","manage_msgs","embed_links","add_reactions","attach_files","connect","speak","video","stream","mute_members","move_members","manage_channels","manage_perms"],
+  "مشرف محتوى": ["send_msgs","read_history","manage_msgs","embed_links","add_reactions","attach_files","connect","speak"],
+  عضو: ["send_msgs","read_history","embed_links","add_reactions","attach_files","connect","speak"],
+};
+
+const roleColors: Record<string, string> = { مالك: "#38bdf8", مشرف: "#22c55e", "مشرف محتوى": "#a855f7", عضو: "#6b7280" };
+
+function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+  return (
+    <div className="space-y-1.5">
+      <label className="text-sm font-medium">{label}</label>
+      {children}
+      {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
+    </div>
+  );
+}
+
+function Toggle({ checked, onChange }: { checked: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <button onClick={() => onChange(!checked)}
+      className={cn("relative h-6 w-11 rounded-full transition-colors shrink-0", checked ? "bg-primary" : "bg-border")}>
+      <div className={cn("absolute top-0.5 size-5 rounded-full bg-white shadow-sm transition-[left]", checked ? "left-[22px]" : "left-0.5")} />
+    </button>
+  );
+}
+
+function Select({ value, options, onChange }: { value: string; options: { value: string; label: string }[]; onChange: (v: string) => void }) {
+  return (
+    <select value={value} onChange={e => onChange(e.target.value)}
+      className="w-full bg-card border border-border rounded-md px-3 py-2 text-sm outline-none focus:ring-[3px] focus:ring-ring/30 cursor-pointer">
+      {options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+    </select>
+  );
+}
+
+function Slider({ value, onChange, min, max, step }: { value: number; onChange: (v: number) => void; min: number; max: number; step?: number }) {
+  return (
+    <input type="range" min={min} max={max} step={step ?? 1} value={value}
+      onChange={e => onChange(Number(e.target.value))}
+      className="w-full h-1.5 bg-border rounded-full appearance-none cursor-pointer accent-primary
+        [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:size-4 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-primary [&::-webkit-slider-thumb]:shadow-sm" />
+  );
+}
+
+export default function CommunitySettings() {
+  const { id } = useParams<{ id: string }>();
+  const [active, setActive] = useState("roles");
+  const community = communityData[id as string];
+
+  if (!community) {
+    return (
+      <>
+        <PageHeader title="الإعدادات" />
+        <div className="flex-1 flex items-center justify-center text-sm text-muted-foreground">المجتمع غير موجود</div>
+      </>
+    );
+  }
+
+  const channelGroups = community.channels.reduce((acc, ch) => {
+    (acc[ch.group] ??= []).push(ch);
+    return acc;
+  }, {} as Record<string, Channel[]>);
+
+  const sections = [
+    { id: "channels", label: "الغرف", icon: Hash },
+    { id: "members", label: "الأعضاء", icon: Users },
+    { id: "roles", label: "الرتب والصلاحيات", icon: Shield },
+    { id: "settings", label: "الإعدادات", icon: Settings },
+    { id: "insights", label: "الإحصائيات", icon: Activity },
+  ];
+
+  const [innerTab, setInnerTab] = useState("");
+
+  return (
+    <>
+      <PageHeader title={`إعدادات ${community.name}`} />
+      <div className="flex flex-1 min-h-0">
+        <aside className="w-52 shrink-0 border-l border-border bg-sidebar p-3 space-y-0.5 overflow-y-auto">
+          {sections.map((s) => (
+            <button key={s.id} onClick={() => { setActive(s.id); setInnerTab(""); }}
+              className={cn("w-full flex items-center gap-2.5 px-2.5 h-8 rounded-md text-sm transition-colors",
+                active === s.id ? "bg-accent text-foreground font-medium" : "text-sidebar-foreground hover:bg-accent/50")}>
+              <s.icon className="size-4" /> {s.label}
+            </button>
+          ))}
+        </aside>
+        <div className="flex-1 min-w-0 overflow-y-auto p-8">
+          <div className="max-w-2xl mx-auto space-y-6">
+            {active === "channels" && <ChannelsSection community={community} channelGroups={channelGroups} roles={Object.keys(defaultRolePerms)} />}
+            {active === "members" && <MembersPage communityId={id} innerTab={innerTab} setInnerTab={setInnerTab} />}
+            {active === "roles" && <RolesPage communityId={id} innerTab={innerTab} setInnerTab={setInnerTab} />}
+            {active === "settings" && <SettingsPage community={community} innerTab={innerTab} setInnerTab={setInnerTab} />}
+            {active === "insights" && <InsightsSection communityId={id} />}
+          </div>
+        </div>
+      </div>
+    </>
+  );
+}
+
+function GeneralSection({ community }: { community: { name: string; icon: string; members: number; onlineMembers: number; channels: { id: string }[] } }) {
+  const { id } = useParams<{ id: string }>();
+  const [name, setName] = useState(community.name);
+  const [desc, setDesc] = useState("مجتمع لمطوّري الواجهات والخوادم في العالم العربي.");
+  const [privacy, setPrivacy] = useState("public");
+  const [welcomeMsg, setWelcomeMsg] = useState("🎉 مرحباً بك في المجتمع!");
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    api(`/api/servers/${id}`).then(srv => {
+      if (srv.name) setName(srv.name);
+      if (srv.description) setDesc(srv.description);
+      if (srv.privacy) setPrivacy(srv.privacy);
+      if (srv.welcomeMessage) setWelcomeMsg(srv.welcomeMessage);
+    }).catch(() => {});
+  }, [id]);
+
+  async function handleSave() {
+    setSaving(true);
+    try {
+      await api(`/api/servers/${id}`, {
+        method: "PUT",
+        body: JSON.stringify({ name, description: desc, privacy, welcomeMessage: welcomeMsg }),
+      });
+    } catch (e) { console.error(e); }
+    setSaving(false);
+  }
+
+  return (
+    <>
+      <div><h2 className="text-lg font-semibold">عام</h2><p className="text-sm text-muted-foreground mt-1">الإعدادات الأساسية للمجتمع.</p></div>
+      <Field label="أيقونة المجتمع">
+        <div className="flex items-center gap-4">
+          <div className="size-16 rounded-2xl bg-gradient-to-br from-primary/20 to-primary/5 grid place-items-center text-2xl font-bold text-primary">{community.icon}</div>
+          <div className="flex gap-2">
+            <button className="h-8 px-3 rounded-md bg-card border border-border text-xs hover:bg-accent">تغيير</button>
+            <button className="h-8 px-3 rounded-md bg-card border border-border text-xs hover:bg-accent text-destructive">إزالة</button>
+          </div>
+        </div>
+      </Field>
+      <Field label="اسم المجتمع"><input value={name} onChange={e => setName(e.target.value)} className="w-full bg-card border border-border rounded-md px-3 py-2 text-sm outline-none focus:ring-[3px] focus:ring-ring/30" /></Field>
+      <Field label="الوصف" hint="وصف مختصر للمجتمع يظهر في صفحة الاستكشاف.">
+        <textarea rows={3} value={desc} onChange={e => setDesc(e.target.value)} className="w-full bg-card border border-border rounded-md px-3 py-2 text-sm outline-none focus:ring-[3px] focus:ring-ring/30 resize-none" />
+      </Field>
+      <Field label="الخصوصية">
+        <div className="flex gap-3">
+          <button onClick={() => setPrivacy("public")} className={cn("flex-1 flex items-center gap-2 px-3 py-2.5 rounded-lg border text-sm transition-colors", privacy === "public" ? "border-primary bg-primary/5" : "border-border hover:bg-accent/50")}>
+            <Globe className="size-4 text-muted-foreground" /> عام
+          </button>
+          <button onClick={() => setPrivacy("private")} className={cn("flex-1 flex items-center gap-2 px-3 py-2.5 rounded-lg border text-sm transition-colors", privacy === "private" ? "border-primary bg-primary/5" : "border-border hover:bg-accent/50")}>
+            <Lock className="size-4 text-muted-foreground" /> خاص
+          </button>
+        </div>
+      </Field>
+      <Field label="رسالة الترحيب"><input value={welcomeMsg} onChange={e => setWelcomeMsg(e.target.value)} className="w-full bg-card border border-border rounded-md px-3 py-2 text-sm outline-none focus:ring-[3px] focus:ring-ring/30" /></Field>
+      <div className="p-4 rounded-xl bg-card border border-border space-y-3">
+        <h3 className="text-sm font-semibold">الخطة الحالية</h3>
+        <div className="flex items-center justify-between">
+          <div><div className="text-sm font-medium text-primary">Pro</div><div className="text-xs text-muted-foreground">باقي 22 يوماً في فترة التجربة</div></div>
+          <button className="h-8 px-3 rounded-md bg-primary text-primary-foreground text-xs font-medium hover:opacity-90">إدارة الخطة</button>
+        </div>
+        <div className="grid grid-cols-2 gap-3 text-xs">
+          {[
+            { label: "الأعضاء", value: `${community.members.toLocaleString()} / 30,000` },
+            { label: "القنوات", value: `${community.channels.length} / 100` },
+            { label: "مساحة التخزين", value: "2.4 / 25 GB" },
+            { label: "تاريخ الرسائل", value: "30 يوم" },
+          ].map(s => (
+            <div key={s.label} className="p-2.5 rounded-lg bg-background border border-border">
+              <div className="text-muted-foreground">{s.label}</div>
+              <div className="font-medium mt-0.5">{s.value}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+      <div className="flex justify-end gap-2 pt-4 border-t border-border">
+        <button onClick={handleSave} disabled={saving}
+          className="h-9 px-4 rounded-md bg-primary text-primary-foreground text-sm font-medium hover:opacity-90 disabled:opacity-40">
+          {saving ? "جاري الحفظ..." : "حفظ التغييرات"}
+        </button>
+      </div>
+    </>
+  );
+}
+
+/* ── Roles & Permissions ── */
+function DRole({ role, isDragging, onDragStart, onDragOver, onDrop }: {
+  role: { name: string; color: string; position: number; icon: typeof Crown | null };
+  isDragging: boolean;
+  onDragStart: () => void;
+  onDragOver: (e: React.DragEvent) => void;
+  onDrop: () => void;
+}) {
+  const RI = role.icon;
+  return (
+    <div draggable onDragStart={onDragStart} onDragOver={onDragOver} onDrop={onDrop}
+      className={cn("flex items-center gap-2 px-3 py-2 rounded-lg border text-sm transition-colors shrink-0 cursor-grab active:cursor-grabbing select-none",
+        isDragging ? "border-primary bg-primary/5 opacity-50" : "border-border hover:bg-accent/50")}>
+      <GripVertical className="size-3 text-muted-foreground shrink-0" />
+      <div className="size-2.5 rounded-full shrink-0" style={{ background: role.color }} />
+      {RI && <RI className="size-3.5 text-muted-foreground" />}
+      {role.name}
+    </div>
+  );
+}
+
+function RolesSection({ communityId }: { communityId: string }) {
+  const [roles, setRoles] = useState([
+    { name: "مالك", color: "#38bdf8", members: 1, position: 100, icon: Crown },
+    { name: "مشرف", color: "#22c55e", members: 3, position: 80, icon: Shield },
+    { name: "مشرف محتوى", color: "#a855f7", members: 2, position: 60, icon: Shield },
+    { name: "عضو", color: "#6b7280", members: 0, position: 1, icon: null as typeof Crown | null },
+  ]);
+  const [selectedRole, setSelectedRole] = useState(roles[0].name);
+  const [rolePerms, setRolePerms] = useState<Record<string, string[]>>(defaultRolePerms);
+  const [roleNotifs, setRoleNotifs] = useState<Record<string, { ping: boolean; sound: boolean; desktop: boolean }>>({
+    مالك: { ping: true, sound: true, desktop: true },
+    مشرف: { ping: true, sound: true, desktop: true },
+    "مشرف محتوى": { ping: false, sound: true, desktop: false },
+    عضو: { ping: false, sound: false, desktop: false },
+  });
+  const [dragIdx, setDragIdx] = useState<number | null>(null);
+  const current = roles.find(r => r.name === selectedRole)!;
+
+  useEffect(() => {
+    api(`/api/servers/${communityId}`).then(srv => {
+      if (srv.roles) {
+        const mapped = srv.roles.map((r: { _id: string; name: string; color: string; position: number }) => ({
+          name: r.name, color: r.color, position: r.position, members: 0, icon: (r.name === "مالك" ? Crown : r.name.includes("مشرف") ? Shield : null) as typeof Crown | null,
+        })).sort((a: { position: number }, b: { position: number }) => b.position - a.position);
+        if (mapped.length) setRoles(mapped);
+      }
+    }).catch(() => {});
+  }, [communityId]);
+
+  useEffect(() => { setSelectedRole(roles[0]?.name); }, [roles.length]);
+
+  function togglePerm(permId: string) {
+    setRolePerms(prev => {
+      const current = prev[selectedRole] || [];
+      return { ...prev, [selectedRole]: current.includes(permId) ? current.filter(p => p !== permId) : [...current, permId] };
+    });
+  }
+
+  function handleDragStart(idx: number) { setDragIdx(idx); }
+  function handleDragOver(e: React.DragEvent) { e.preventDefault(); }
+  function handleDrop(idx: number) {
+    if (dragIdx === null || dragIdx === idx) { setDragIdx(null); return; }
+    setRoles(prev => {
+      const next = [...prev];
+      const [moved] = next.splice(dragIdx, 1);
+      next.splice(idx, 0, moved);
+      return next.map((r, i) => ({ ...r, position: 100 - i * 10 }));
+    });
+    setDragIdx(null);
+  }
+
+  return (
+    <>
+      <div className="flex items-center justify-between">
+        <div><h2 className="text-lg font-semibold">الرتب والصلاحيات</h2><p className="text-sm text-muted-foreground mt-1">صلاحيات عامة للسيرفر. اسحب الرتب لإعادة الترتيب.</p></div>
+        <button className="h-8 px-3 rounded-md bg-primary text-primary-foreground text-xs font-medium hover:opacity-90 flex items-center gap-1.5"><Plus className="size-3.5" /> رتبة</button>
+      </div>
+
+      {/* Role selector with drag-and-drop */}
+      <div className="flex gap-2 overflow-x-auto pb-1">
+        {roles.map((r, i) => (
+          <div key={r.name} onClick={() => setSelectedRole(r.name)}
+            className={cn(selectedRole === r.name ? "border-primary bg-primary/5" : "", "")}>
+            <DRole role={r} isDragging={dragIdx === i}
+              onDragStart={() => handleDragStart(i)}
+              onDragOver={handleDragOver}
+              onDrop={() => handleDrop(i)} />
+          </div>
+        ))}
+      </div>
+
+      {/* Role details */}
+      <div className="p-4 rounded-xl bg-card border border-border space-y-4">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <div className="size-8 rounded-lg grid place-items-center" style={{ background: current.color + "20" }}>
+              {(() => { const RI = current.icon; return RI ? <RI className="size-4" style={{ color: current.color }} /> : <Shield className="size-4" style={{ color: current.color }} />; })()}
+            </div>
+            <div>
+              <input defaultValue={current.name} className="text-sm font-semibold bg-transparent border-none outline-none" />
+              <div className="text-[11px] text-muted-foreground">{current.members} عضو · موضع {current.position}</div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <input type="color" defaultValue={current.color} className="size-7 rounded cursor-pointer border-0 p-0.5" />
+            <button className="size-7 rounded hover:bg-accent grid place-items-center text-muted-foreground"><Trash2 className="size-3" /></button>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <span className="text-[11px] text-muted-foreground shrink-0">الموضع</span>
+          <div className="flex-1 h-1.5 rounded-full bg-border overflow-hidden">
+            <div className="h-full rounded-full transition-all" style={{ background: current.color, width: `${current.position}%` }} />
+          </div>
+          <span className="text-[11px] text-muted-foreground">{current.position}</span>
+        </div>
+
+        {/* Permissions */}
+        <div className="space-y-4">
+          {permGroups.map(group => {
+            const enabledCount = group.perms.filter(p => (rolePerms[selectedRole] || []).includes(p.id)).length;
+            return (
+              <div key={group.label}>
+                <div className="flex items-center gap-2 mb-2">
+                  <group.icon className="size-3.5 text-muted-foreground" />
+                  <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">{group.label}</span>
+                  <span className="text-[10px] text-muted-foreground">({enabledCount}/{group.perms.length})</span>
+                </div>
+                <div className="space-y-1">
+                  {group.perms.map(p => {
+                    const enabled = (rolePerms[selectedRole] || []).includes(p.id);
+                    return (
+                      <div key={p.id} className="flex items-center justify-between px-2 py-1.5 rounded-lg hover:bg-accent/30 transition-colors">
+                        <div className="flex-1 min-w-0">
+                          <div className="text-sm">{p.label}</div>
+                          <div className="text-[10px] text-muted-foreground">{p.desc}</div>
+                        </div>
+                        <Toggle checked={enabled} onChange={() => togglePerm(p.id)} />
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* 📢 إشعارات الرتبة */}
+        <div className="border-t border-border/50 pt-4">
+          <div className="flex items-center gap-2 mb-2">
+            <Bell className="size-3.5 text-muted-foreground" />
+            <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">إشعارات الرتبة</span>
+          </div>
+          <div className="flex items-center gap-4">
+            {[
+              { id: "ping", label: "@منشن", key: "ping" as const },
+              { id: "sound", label: "صوت", key: "sound" as const },
+              { id: "desktop", label: "سطح المكتب", key: "desktop" as const },
+            ].map(n => {
+              const checked = roleNotifs[selectedRole]?.[n.key] ?? false;
+              return (
+                <label key={n.id} className="flex items-center gap-2 text-sm cursor-pointer">
+                  <input type="checkbox" checked={checked}
+                    onChange={() => setRoleNotifs(prev => ({
+                      ...prev,
+                      [selectedRole]: { ...prev[selectedRole], [n.key]: !checked },
+                    }))}
+                    className="rounded border-border size-4" />
+                  {n.label}
+                </label>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    </>
+  );
+}
+
+/* ── Channels & Channel Permissions ── */
+function ChannelsSection({ community, channelGroups, roles }: { community: { channels: Channel[] }; channelGroups: Record<string, Channel[]>; roles: string[] }) {
+  const { id } = useParams<{ id: string }>();
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [permChannel, setPermChannel] = useState<string | null>(null);
+  const [channelOverrides, setChannelOverrides] = useState<Record<string, Record<string, "allow" | "deny" | null>>>({});
+  const [newChName, setNewChName] = useState("");
+  const [newChType, setNewChType] = useState<"text" | "voice">("text");
+
+  function getOverride(chId: string, role: string, permId: string): "allow" | "deny" | null {
+    return channelOverrides[`${chId}:${role}`]?.[permId] ?? null;
+  }
+
+  function setOverride(chId: string, role: string, permId: string, val: "allow" | "deny" | null) {
+    setChannelOverrides(prev => {
+      const key = `${chId}:${role}`;
+      const current = prev[key] || {};
+      const next = { ...current };
+      if (val === null) delete next[permId];
+      else next[permId] = val;
+      return { ...prev, [key]: next };
+    });
+  }
+
+  async function handleRename(chId: string, newName: string) {
+    await api(`/api/channels/${chId}`, { method: "PUT", body: JSON.stringify({ name: newName }) }).catch(() => {});
+  }
+
+  async function handleDelete(chId: string) {
+    await api(`/api/channels/${chId}`, { method: "DELETE" }).catch(() => {});
+  }
+
+  async function handleAddChannel() {
+    if (!newChName.trim()) return;
+    await api(`/api/servers/${id}/channels`, {
+      method: "POST",
+      body: JSON.stringify({ name: newChName, type: newChType }),
+    }).catch(() => {});
+    setNewChName("");
+  }
+
+  return (
+    <>
+      <div className="flex items-center justify-between">
+        <div><h2 className="text-lg font-semibold">الغرف والصلاحيات</h2><p className="text-sm text-muted-foreground mt-1">إدارة القنوات وتعديل صلاحيات كل قناة بشكل منفصل.</p></div>
+        <div className="flex items-center gap-2">
+          <select value={newChType} onChange={e => setNewChType(e.target.value as "text" | "voice")}
+            className="h-8 rounded-md bg-card border border-border text-xs px-2 outline-none cursor-pointer">
+            <option value="text">نصي</option>
+            <option value="voice">صوتي</option>
+          </select>
+          <input value={newChName} onChange={e => setNewChName(e.target.value)} placeholder="اسم القناة"
+            className="h-8 w-28 px-3 rounded-md bg-card border border-border text-xs outline-none" />
+          <button onClick={handleAddChannel} disabled={!newChName.trim()}
+            className="h-8 px-3 rounded-md bg-primary text-primary-foreground text-xs font-medium hover:opacity-90 disabled:opacity-40 flex items-center gap-1.5">
+            <Plus className="size-3.5" /> إضافة
+          </button>
+        </div>
+      </div>
+
+      {Object.entries(channelGroups).map(([group, chs]) => (
+        <div key={group} className="space-y-2">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground uppercase tracking-wider px-1"><ChevronDown className="size-3" /> {group}</div>
+          {chs.map(ch => (
+            <div key={ch.id}>
+              <div className="flex items-center gap-3 px-3 py-2.5 rounded-lg border border-border hover:bg-accent/30 transition-colors group">
+                {ch.type === "voice" ? <Volume2 className="size-4 text-muted-foreground shrink-0" /> : <Hash className="size-4 text-muted-foreground shrink-0" />}
+                {editingId === ch.id ? (
+                  <input defaultValue={ch.name} autoFocus
+                    onBlur={e => { handleRename(ch.id, e.target.value); setEditingId(null); }}
+                    onKeyDown={e => { if (e.key === "Enter") { handleRename(ch.id, (e.target as HTMLInputElement).value); setEditingId(null); } }}
+                    className="flex-1 bg-background border border-border rounded px-2 py-0.5 text-sm outline-none" />
+                ) : <span className="flex-1 text-sm">{ch.name}</span>}
+                <span className="text-[10px] px-1.5 py-0.5 rounded bg-background border border-border text-muted-foreground">{ch.type === "voice" ? "صوتي" : "نصي"}</span>
+                <div className="flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                  <button onClick={() => setPermChannel(permChannel === ch.id ? null : ch.id)}
+                    className={cn("size-7 rounded grid place-items-center", permChannel === ch.id ? "bg-primary/10 text-primary" : "hover:bg-accent text-muted-foreground")}>
+                    <Shield className="size-3" />
+                  </button>
+                  <button onClick={() => setEditingId(editingId === ch.id ? null : ch.id)} className="size-7 rounded hover:bg-accent grid place-items-center text-muted-foreground"><Edit3 className="size-3" /></button>
+                  <button onClick={() => handleDelete(ch.id)} className="size-7 rounded hover:bg-accent grid place-items-center text-destructive"><Trash2 className="size-3" /></button>
+                </div>
+              </div>
+              {/* Channel permission overrides */}
+              {permChannel === ch.id && (
+                <div className="mt-1 mb-2 mr-8 p-4 rounded-lg bg-background border border-border space-y-4">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <span className="text-xs font-semibold">صلاحيات {ch.name}</span>
+                      <p className="text-[10px] text-muted-foreground mt-0.5">تجاوز الصلاحيات العامة في هذه القناة</p>
+                    </div>
+                    <span className="text-[10px] text-muted-foreground">سماح / منع / تقصير</span>
+                  </div>
+
+                  {/* 🔹 Everyone row */}
+                  <div>
+                    <div className="text-[11px] font-semibold text-foreground mb-1.5 flex items-center gap-1.5 border-b border-border pb-1">
+                      <Users className="size-3" /> الكل (@everyone)
+                    </div>
+                    <div className="space-y-0.5">
+                      {permGroups.flatMap(g => g.perms.map(p => ({ ...p, groupLabel: g.label, groupIcon: g.icon }))).map(({ id: permId, label, groupLabel, groupIcon: GI }) => {
+                        const current = getOverride(ch.id, "@everyone", permId);
+                        return (
+                          <div key={permId} className="flex items-center justify-between px-1 py-0.5 rounded hover:bg-accent/20 transition-colors">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <GI className="size-2.5 text-muted-foreground shrink-0" />
+                              <span className="text-xs truncate">{label}</span>
+                            </div>
+                            <div className="flex gap-0.5 shrink-0">
+                              {(["allow", "deny", null] as const).map(v => {
+                                const isActive = current === v;
+                                return (
+                                  <button key={v ?? "default"} onClick={() => setOverride(ch.id, "@everyone", permId, isActive ? null : v)}
+                                    className={cn("px-2 py-0.5 rounded text-[10px] font-medium transition-colors min-w-[32px]",
+                                      isActive ? v === "allow" ? "bg-success/10 text-success border border-success/30" : v === "deny" ? "bg-destructive/10 text-destructive border border-destructive/30" : "bg-accent text-foreground border border-border" : "hover:bg-accent text-muted-foreground border border-transparent")}>
+                                    {v === "allow" ? "✅" : v === "deny" ? "❌" : "—"}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* 🔸 Roles */}
+                  {roles.filter(r => r !== "مالك").map(role => (
+                    <div key={role}>
+                      <div className="text-[11px] font-medium text-muted-foreground mb-1.5 flex items-center gap-1.5 border-b border-border/50 pb-1">
+                        <div className="size-1.5 rounded-full shrink-0" style={{ background: roleColors[role] || "#6b7280" }} />
+                        {role}
+                        <span className="text-[9px] text-muted-foreground">تجاوز صلاحيات {role} في هذه القناة</span>
+                      </div>
+                      <div className="space-y-0.5">
+                        {permGroups.flatMap(g => g.perms.map(p => ({ ...p, groupLabel: g.label, groupIcon: g.icon }))).map(({ id: permId, label, groupLabel, groupIcon: GI }) => {
+                          const current = getOverride(ch.id, role, permId);
+                          const globalEnabled = defaultRolePerms[role]?.includes(permId) ?? false;
+                          return (
+                            <div key={permId} className="flex items-center justify-between px-1 py-0.5 rounded hover:bg-accent/20 transition-colors">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <GI className="size-2.5 text-muted-foreground shrink-0" />
+                                <span className="text-xs truncate">{label}</span>
+                                {globalEnabled ? (
+                                  <span className="text-[8px] text-success shrink-0">✓ عام</span>
+                                ) : (
+                                  <span className="text-[8px] text-muted-foreground shrink-0">—</span>
+                                )}
+                              </div>
+                              <div className="flex gap-0.5 shrink-0">
+                                {(["allow", "deny", null] as const).map(v => {
+                                  const isActive = current === v;
+                                  return (
+                                    <button key={v ?? "default"} onClick={() => setOverride(ch.id, role, permId, isActive ? null : v)}
+                                      className={cn("px-2 py-0.5 rounded text-[10px] font-medium transition-colors min-w-[32px]",
+                                        isActive ? v === "allow" ? "bg-success/10 text-success border border-success/30" : v === "deny" ? "bg-destructive/10 text-destructive border border-destructive/30" : "bg-accent text-foreground border border-border" : "hover:bg-accent text-muted-foreground border border-transparent")}>
+                                      {v === "allow" ? "✅" : v === "deny" ? "❌" : "—"}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      ))}
+    </>
+  );
+}
+
+/* ── Members with XP ── */
+function MembersSection() {
+  const members = [
+    { name: "أحمد المنصور", role: "مالك", online: true, avatarHue: 40, xp: 28400, level: 42 },
+    { name: "ليلى الأنصاري", role: "مشرف", online: true, avatarHue: 210, xp: 18200, level: 31 },
+    { name: "يوسف الحاج", role: "مشرف", online: true, avatarHue: 30, xp: 15400, level: 27 },
+    { name: "مريم قاسم", role: "مشرف محتوى", online: true, avatarHue: 320, xp: 9200, level: 18 },
+    { name: "أحمد الفهد", role: "عضو", online: false, avatarHue: 150, xp: 5400, level: 11 },
+    { name: "نور صبري", role: "عضو", online: true, avatarHue: 260, xp: 2100, level: 5 },
+    { name: "خالد التميمي", role: "عضو", online: false, avatarHue: 10, xp: 800, level: 2 },
+  ];
+  const roleIcons: Record<string, typeof Crown> = { مالك: Crown, مشرف: Shield };
+  const rColors: Record<string, string> = roleColors;
+  const [sortBy, setSortBy] = useState<"name" | "level">("level");
+  const sorted = [...members].sort((a, b) => sortBy === "level" ? b.xp - a.xp : a.name.localeCompare(b.name));
+
+  return (
+    <>
+      <div className="flex items-center justify-between">
+        <div><h2 className="text-lg font-semibold">الأعضاء</h2><p className="text-sm text-muted-foreground mt-1">قائمة الأعضاء مع مستويات XP.</p></div>
+        <div className="flex items-center gap-2">
+          <select value={sortBy} onChange={e => setSortBy(e.target.value as typeof sortBy)}
+            className="h-8 rounded-md bg-card border border-border text-xs px-2 outline-none cursor-pointer">
+            <option value="level">حسب المستوى</option>
+            <option value="name">حسب الاسم</option>
+          </select>
+          <input placeholder="ابحث..." className="w-32 h-8 px-3 rounded-md bg-card border border-border text-xs outline-none focus:ring-[3px] focus:ring-ring/30" />
+        </div>
+      </div>
+      <div className="space-y-1">
+        {sorted.map((m, i) => {
+          const RI = roleIcons[m.role];
+          return (
+            <div key={i} className="flex items-center gap-3 px-3 py-2 rounded-lg hover:bg-accent/30 transition-colors group">
+              <div className="size-8 rounded-full grid place-items-center text-xs font-semibold text-white shrink-0"
+                style={{ background: `linear-gradient(135deg, oklch(0.7 0.09 ${m.avatarHue}), oklch(0.55 0.08 ${m.avatarHue}))` }}>
+                {m.name.charAt(0)}
+              </div>
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="text-sm font-medium truncate">{m.name}</span>
+                  {m.online && <span className="size-1.5 rounded-full bg-success shrink-0" />}
+                </div>
+                <div className="flex items-center gap-2 mt-0.5">
+                  <div className="size-1.5 rounded-full shrink-0" style={{ background: rColors[m.role] || "#6b7280" }} />
+                  <span className="text-[11px] text-muted-foreground">{m.role}</span>
+                  {RI && <RI className="size-3 text-muted-foreground" />}
+                  <span className="text-[10px] text-muted-foreground">·</span>
+                  <Star className="size-2.5 text-amber-500" />
+                  <span className="text-[11px] font-medium text-amber-500">{m.level}</span>
+                  <div className="flex-1 h-1 rounded-full bg-border overflow-hidden max-w-24">
+                    <div className="h-full rounded-full bg-amber-500" style={{ width: `${(m.xp % 1000) / 10}%` }} />
+                  </div>
+                  <span className="text-[10px] text-muted-foreground">{m.xp.toLocaleString()} XP</span>
+                </div>
+              </div>
+              <div className="flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                <select className="h-7 rounded bg-background border border-border text-[11px] px-1.5 outline-none cursor-pointer">
+                  <option>تغيير الرتبة</option>
+                  {Object.keys(rColors).map(r => <option key={r}>{r}</option>)}
+                </select>
+                <button className="size-7 rounded hover:bg-accent grid place-items-center text-destructive"><X className="size-3" /></button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </>
+  );
+}
+
+/* ── Leveling / XP System ── */
+function LevelingSection({ communityId, roles }: { communityId: string; roles: string[] }) {
+  const [enabled, setEnabled] = useState(true);
+  const [xpMsg, setXpMsg] = useState(15);
+  const [xpVoice, setXpVoice] = useState(5);
+  const [xpReaction, setXpReaction] = useState(2);
+  const [xpFile, setXpFile] = useState(10);
+  const [cooldown, setCooldown] = useState(60);
+  const [autoRoles, setAutoRoles] = useState([
+    { level: 5, role: "عضو" },
+    { level: 15, role: "مشرف محتوى" },
+    { level: 30, role: "مشرف" },
+  ]);
+  const [newLevel, setNewLevel] = useState("");
+
+  useEffect(() => {
+    api(`/api/servers/${communityId}/xp-config`).then(cfg => {
+      setEnabled(cfg.enabled ?? true);
+      setXpMsg(cfg.perMessage ?? 15);
+      setXpVoice(cfg.perVoiceMinute ?? 5);
+      setXpReaction(cfg.perReaction ?? 2);
+      setXpFile(cfg.perFile ?? 10);
+      setCooldown(cfg.cooldown ?? 60);
+      if (cfg.autoRoles?.length) setAutoRoles(cfg.autoRoles);
+    }).catch(() => {});
+  }, [communityId]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      api(`/api/servers/${communityId}/xp-config`, {
+        method: "PUT",
+        body: JSON.stringify({ enabled, perMessage: xpMsg, perVoiceMinute: xpVoice, perReaction: xpReaction, perFile: xpFile, cooldown, autoRoles }),
+      }).catch(() => {});
+    }, 500);
+    return () => clearTimeout(timer);
+  }, [communityId, enabled, xpMsg, xpVoice, xpReaction, xpFile, cooldown, autoRoles]);
+
+  function addAutoRole() {
+    const lvl = parseInt(newLevel);
+    if (!lvl || autoRoles.find(r => r.level === lvl)) return;
+    setAutoRoles([...autoRoles, { level: lvl, role: "عضو" }].sort((a, b) => a.level - b.level));
+    setNewLevel("");
+  }
+
+  return (
+    <>
+      <div className="flex items-center justify-between">
+        <div><h2 className="text-lg font-semibold">نظام المستويات</h2><p className="text-sm text-muted-foreground mt-1">يكسب الأعضاء XP مقابل النشاط ويتم ترقية رتبهم تلقائياً.</p></div>
+        <Toggle checked={enabled} onChange={setEnabled} />
+      </div>
+
+      {enabled && (
+        <>
+          <div className="grid grid-cols-3 gap-4">
+            <Field label="XP لكل رسالة">
+              <div className="flex items-center gap-2">
+                <input type="number" value={xpMsg} onChange={e => setXpMsg(Number(e.target.value))} className="w-full bg-card border border-border rounded-md px-3 py-2 text-sm outline-none focus:ring-[3px] focus:ring-ring/30" />
+                <span className="text-xs text-muted-foreground shrink-0">XP</span>
+              </div>
+            </Field>
+            <Field label="XP لكل دقيقة صوت">
+              <div className="flex items-center gap-2">
+                <input type="number" value={xpVoice} onChange={e => setXpVoice(Number(e.target.value))} className="w-full bg-card border border-border rounded-md px-3 py-2 text-sm outline-none focus:ring-[3px] focus:ring-ring/30" />
+                <span className="text-xs text-muted-foreground shrink-0">XP</span>
+              </div>
+            </Field>
+            <Field label="فترة التهدئة">
+              <div className="flex items-center gap-2">
+                <input type="number" value={cooldown} onChange={e => setCooldown(Number(e.target.value))} className="w-full bg-card border border-border rounded-md px-3 py-2 text-sm outline-none focus:ring-[3px] focus:ring-ring/30" />
+                <span className="text-xs text-muted-foreground shrink-0">ثانية</span>
+              </div>
+            </Field>
+          </div>
+
+          <div className="p-4 rounded-xl bg-card border border-border space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold">الرتب التلقائية</h3>
+              <span className="text-[10px] text-muted-foreground">عند وصول العضو للمستوى المطلوب يتم ترقيته تلقائياً</span>
+            </div>
+
+            {/* XP scale visualization */}
+            <div className="relative h-12 rounded-lg bg-background border border-border overflow-hidden">
+              <div className="absolute inset-0 flex">
+                {[0, 10, 20, 30, 40, 50].map(l => {
+                  const autoRole = autoRoles.find(r => r.level === l);
+                  return (
+                    <div key={l} className="flex-1 flex flex-col items-center justify-end pb-1 relative">
+                      <div className={cn("h-full w-full", autoRole ? "bg-primary/10" : "")} />
+                      {autoRole && (
+                        <div className="absolute -top-1 flex flex-col items-center">
+                          <div className="size-2 rounded-full bg-primary" />
+                          <div className="text-[8px] text-primary font-medium mt-0.5 whitespace-nowrap">{autoRole.role}</div>
+                        </div>
+                      )}
+                      <span className="text-[9px] text-muted-foreground">{l !== 0 && l}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              {autoRoles.map((ar, i) => (
+                <div key={i} className="flex items-center gap-3 px-3 py-2 rounded-lg border border-border">
+                  <div className="size-8 rounded-lg bg-amber-500/10 grid place-items-center">
+                    <Star className="size-4 text-amber-500" />
+                  </div>
+                  <div className="flex-1">
+                    <div className="text-sm font-medium">المستوى {ar.level}</div>
+                    <div className="text-[11px] text-muted-foreground">الرتبة: <span className="text-foreground font-medium">{ar.role}</span></div>
+                  </div>
+                  <select defaultValue={ar.role} className="h-7 rounded bg-background border border-border text-[11px] px-1.5 outline-none cursor-pointer">
+                    {roles.filter(r => r !== "مالك").map(r => <option key={r}>{r}</option>)}
+                  </select>
+                  <button onClick={() => setAutoRoles(autoRoles.filter((_, j) => j !== i))} className="size-7 rounded hover:bg-accent grid place-items-center text-destructive"><X className="size-3" /></button>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <input type="number" placeholder="المستوى" value={newLevel} onChange={e => setNewLevel(e.target.value)}
+                className="w-24 bg-background border border-border rounded-md px-3 py-2 text-sm outline-none focus:ring-[3px] focus:ring-ring/30" />
+              <button onClick={addAutoRole} disabled={!newLevel}
+                className="h-9 px-4 rounded-md bg-primary text-primary-foreground text-xs font-medium hover:opacity-90 disabled:opacity-40 flex items-center gap-1.5">
+                <Plus className="size-3.5" /> إضافة مستوى
+              </button>
+            </div>
+          </div>
+
+          {/* XP sources */}
+          <div className="p-4 rounded-xl bg-card border border-border space-y-3">
+            <h3 className="text-sm font-semibold">مصادر XP</h3>
+            <div className="grid grid-cols-2 gap-3">
+              {[
+                { icon: MessageSquare, label: "إرسال رسالة", xp: `${xpMsg} XP`, desc: "كل رسالة ترسل في قنوات النص" },
+                { icon: Mic, label: "التواجد الصوتي", xp: `${xpVoice} XP/د`, desc: "كل دقيقة في قناة صوتية" },
+                { icon: Smile, label: "التفاعلات", xp: "2 XP", desc: "عند إضافة تفاعل لرسالة" },
+                { icon: Paperclip, label: "رفع ملفات", xp: "10 XP", desc: "عند رفع صورة أو ملف" },
+              ].map(s => (
+                <div key={s.label} className="flex items-center gap-2.5 p-2.5 rounded-lg bg-background border border-border">
+                  <s.icon className="size-4 text-muted-foreground shrink-0" />
+                  <div>
+                    <div className="text-xs font-medium">{s.label}</div>
+                    <div className="text-[10px] text-muted-foreground">{s.xp} · {s.desc}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </>
+      )}
+    </>
+  );
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   Members Page — الأعضاء + المحظورون
+   ══════════════════════════════════════════════════════════════════ */
+function MembersPage({ communityId, innerTab, setInnerTab }: { communityId: string; innerTab: string; setInnerTab: (v: string) => void }) {
+  const tab = innerTab || "members";
+  return (
+    <>
+      <div className="flex gap-1 mb-4 border-b border-border pb-2">
+        {[
+          { id: "members", label: "الأعضاء", icon: Users },
+          { id: "bans", label: "المحظورون", icon: Ban },
+        ].map(t => (
+          <button key={t.id} onClick={() => setInnerTab(t.id)}
+            className={cn("flex items-center gap-1.5 px-3 h-8 rounded-md text-xs font-medium transition-colors",
+              tab === t.id ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground hover:bg-accent/50")}>
+            <t.icon className="size-3.5" /> {t.label}
+          </button>
+        ))}
+      </div>
+      {tab === "members" && <MembersListSection communityId={communityId} />}
+      {tab === "bans" && <BansListSection communityId={communityId} />}
+    </>
+  );
+}
+
+function MembersListSection({ communityId: _cid }: { communityId: string }) {
+  const members = [
+    { name: "أحمد المنصور", role: "مالك", online: true, avatarHue: 40, xp: 28400, level: 42 },
+    { name: "ليلى الأنصاري", role: "مشرف", online: true, avatarHue: 210, xp: 18200, level: 31 },
+    { name: "يوسف الحاج", role: "مشرف", online: true, avatarHue: 30, xp: 15400, level: 27 },
+    { name: "مريم قاسم", role: "مشرف محتوى", online: true, avatarHue: 320, xp: 9200, level: 18 },
+    { name: "أحمد الفهد", role: "عضو", online: false, avatarHue: 150, xp: 5400, level: 11 },
+    { name: "نور صبري", role: "عضو", online: true, avatarHue: 260, xp: 2100, level: 5 },
+    { name: "خالد التميمي", role: "عضو", online: false, avatarHue: 10, xp: 800, level: 2 },
+  ];
+  const roleIcons: Record<string, typeof Crown> = { مالك: Crown, مشرف: Shield };
+  const rColors: Record<string, string> = roleColors;
+  const [sortBy, setSortBy] = useState<"name" | "level">("level");
+  const sorted = [...members].sort((a, b) => sortBy === "level" ? b.xp - a.xp : a.name.localeCompare(b.name));
+
+  return (
+    <>
+      <div className="flex items-center justify-between">
+        <h2 className="text-lg font-semibold">الأعضاء</h2>
+        <div className="flex items-center gap-2">
+          <select value={sortBy} onChange={e => setSortBy(e.target.value as typeof sortBy)}
+            className="h-8 rounded-md bg-card border border-border text-xs px-2 outline-none cursor-pointer">
+            <option value="level">حسب المستوى</option>
+            <option value="name">حسب الاسم</option>
+          </select>
+          <input placeholder="ابحث..." className="w-32 h-8 px-3 rounded-md bg-card border border-border text-xs outline-none focus:ring-[3px] focus:ring-ring/30" />
+        </div>
+      </div>
+      <div className="space-y-1">
+        {sorted.map((m, i) => {
+          const RI = roleIcons[m.role];
+          return (
+            <div key={i} className="flex items-center gap-3 px-3 py-2 rounded-lg hover:bg-accent/30 transition-colors group">
+              <div className="size-8 rounded-full grid place-items-center text-xs font-semibold text-white shrink-0"
+                style={{ background: `linear-gradient(135deg, oklch(0.7 0.09 ${m.avatarHue}), oklch(0.55 0.08 ${m.avatarHue}))` }}>
+                {m.name.charAt(0)}
+              </div>
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="text-sm font-medium truncate">{m.name}</span>
+                  {m.online && <span className="size-1.5 rounded-full bg-success shrink-0" />}
+                </div>
+                <div className="flex items-center gap-2 mt-0.5">
+                  <div className="size-1.5 rounded-full shrink-0" style={{ background: rColors[m.role] || "#6b7280" }} />
+                  <span className="text-[11px] text-muted-foreground">{m.role}</span>
+                  {RI && <RI className="size-3 text-muted-foreground" />}
+                  <span className="text-[10px] text-muted-foreground">·</span>
+                  <Star className="size-2.5 text-amber-500" />
+                  <span className="text-[11px] font-medium text-amber-500">{m.level}</span>
+                  <div className="flex-1 h-1 rounded-full bg-border overflow-hidden max-w-24">
+                    <div className="h-full rounded-full bg-amber-500" style={{ width: `${(m.xp % 1000) / 10}%` }} />
+                  </div>
+                  <span className="text-[10px] text-muted-foreground">{m.xp.toLocaleString()} XP</span>
+                </div>
+              </div>
+              <div className="flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                <select className="h-7 rounded bg-background border border-border text-[11px] px-1.5 outline-none cursor-pointer">
+                  <option>تغيير الرتبة</option>
+                  {Object.keys(rColors).map(r => <option key={r}>{r}</option>)}
+                </select>
+                <button className="size-7 rounded hover:bg-accent grid place-items-center text-destructive"><X className="size-3" /></button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </>
+  );
+}
+
+function BansListSection({ communityId }: { communityId: string }) {
+  const [bans, setBans] = useState<{ userId: string; reason: string; bannedBy: string; bannedAt: string }[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    api(`/api/servers/${communityId}/bans`).then(data => { setBans(data); setLoading(false); }).catch(() => setLoading(false));
+  }, [communityId]);
+
+  async function handleUnban(uid: string) {
+    await api(`/api/servers/${communityId}/members/${uid}/unban`, { method: "POST" });
+    setBans(prev => prev.filter(b => b.userId !== uid));
+  }
+
+  if (loading) return <div className="text-sm text-muted-foreground py-8 text-center">جاري التحميل...</div>;
+
+  return (
+    <>
+      <h2 className="text-lg font-semibold">المحظورون</h2>
+      <p className="text-sm text-muted-foreground mt-1">قائمة الأعضاء المحظورين في المجتمع.</p>
+      {bans.length === 0 ? (
+        <div className="p-8 text-center text-sm text-muted-foreground">
+          <Ban className="size-8 mx-auto mb-2 opacity-40" />
+          لا يوجد أعضاء محظورون حالياً.
+        </div>
+      ) : (
+        <div className="space-y-1">
+          {bans.map((b, i) => (
+            <div key={i} className="flex items-center gap-3 px-3 py-2.5 rounded-lg border border-border hover:bg-accent/30 transition-colors">
+              <div className="size-8 rounded-full bg-destructive/10 grid place-items-center text-sm font-semibold text-destructive shrink-0">
+                {b.userId.charAt(0).toUpperCase()}
+              </div>
+              <div className="flex-1 min-w-0">
+                <div className="text-sm font-medium truncate">{b.userId}</div>
+                <div className="text-[11px] text-muted-foreground">
+                  {b.reason ? `السبب: ${b.reason}` : "بدون سبب"} · بواسطة {b.bannedBy} · {new Date(b.bannedAt).toLocaleDateString("ar-SA")}
+                </div>
+              </div>
+              <button onClick={() => handleUnban(b.userId)}
+                className="h-7 px-3 rounded-md bg-success/10 text-success text-[11px] font-medium hover:bg-success/20 transition-colors flex items-center gap-1">
+                <RotateCcw className="size-3" /> رفع الحظر
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </>
+  );
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   Roles Page — الرتب والصلاحيات + المستويات + إشعارات الرتبة
+   ══════════════════════════════════════════════════════════════════ */
+function RolesPage({ communityId, innerTab, setInnerTab }: { communityId: string; innerTab: string; setInnerTab: (v: string) => void }) {
+  const tab = innerTab || "perms";
+  return (
+    <>
+      <div className="flex gap-1 mb-4 border-b border-border pb-2">
+        {[
+          { id: "perms", label: "الرتب والصلاحيات", icon: Shield },
+          { id: "leveling", label: "المستويات", icon: TrendingUp },
+        ].map(t => (
+          <button key={t.id} onClick={() => setInnerTab(t.id)}
+            className={cn("flex items-center gap-1.5 px-3 h-8 rounded-md text-xs font-medium transition-colors",
+              tab === t.id ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground hover:bg-accent/50")}>
+            <t.icon className="size-3.5" /> {t.label}
+          </button>
+        ))}
+      </div>
+      {tab === "perms" && <RolesSection communityId={communityId} />}
+      {tab === "leveling" && <LevelingSection communityId={communityId} roles={Object.keys(defaultRolePerms)} />}
+    </>
+  );
+}
+
+
+
+/* ══════════════════════════════════════════════════════════════════
+   Settings Page — عام + الأمان + الأتمتة
+   ══════════════════════════════════════════════════════════════════ */
+function SettingsPage({ community, innerTab, setInnerTab }: { community: { name: string; icon: string; members: number; onlineMembers: number; channels: { id: string }[] }; innerTab: string; setInnerTab: (v: string) => void }) {
+  const tab = innerTab || "general";
+  return (
+    <>
+      <div className="flex gap-1 mb-4 border-b border-border pb-2">
+        {[
+          { id: "general", label: "عام", icon: Settings },
+          { id: "security", label: "الأمان", icon: KeyRound },
+          { id: "automation", label: "الأتمتة", icon: Eye },
+        ].map(t => (
+          <button key={t.id} onClick={() => setInnerTab(t.id)}
+            className={cn("flex items-center gap-1.5 px-3 h-8 rounded-md text-xs font-medium transition-colors",
+              tab === t.id ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground hover:bg-accent/50")}>
+            <t.icon className="size-3.5" /> {t.label}
+          </button>
+        ))}
+      </div>
+      {tab === "general" && <GeneralSection community={community} />}
+      {tab === "security" && <SecuritySection />}
+      {tab === "automation" && <AutomationSection />}
+    </>
+  );
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   Expanded Insights — إحصائيات ضخمة
+   ══════════════════════════════════════════════════════════════════ */
+function InsightsSection({ communityId }: { communityId: string }) {
+  const [stats, setStats] = useState<{ members: number; channels: number; messages: number } | null>(null);
+
+  useEffect(() => {
+    api(`/api/servers/${communityId}/stats`).then(setStats).catch(() => {});
+  }, [communityId]);
+
+  const totalMsgs = 54720;
+  const totalVoice = 1840;
+  const totalFiles = 1260;
+  const totalReactions = 8920;
+
+  return (
+    <>
+      <div><h2 className="text-lg font-semibold">الإحصائيات</h2><p className="text-sm text-muted-foreground mt-1">نظرة متعمقة على أداء ونشاط المجتمع.</p></div>
+
+      {/* بطاقات رئيسية */}
+      <div className="grid grid-cols-4 gap-3">
+        {[
+          { label: "الأعضاء", value: (stats?.members ?? 0).toLocaleString(), icon: Users, color: "text-primary", bg: "bg-primary/10" },
+          { label: "القنوات", value: (stats?.channels ?? 0).toLocaleString(), icon: Hash, color: "text-success", bg: "bg-success/10" },
+          { label: "الرسائل", value: totalMsgs.toLocaleString(), icon: MessageSquare, color: "text-warning", bg: "bg-warning/10" },
+          { label: "الملفات", value: totalFiles.toLocaleString(), icon: Paperclip, color: "text-sky-500", bg: "bg-sky-500/10" },
+        ].map(c => (
+          <div key={c.label} className="p-3 rounded-xl bg-card border border-border space-y-1.5">
+            <div className={cn("size-8 rounded-lg grid place-items-center", c.bg)}>
+              <c.icon className={cn("size-4", c.color)} />
+            </div>
+            <div className="text-xl font-bold">{c.value}</div>
+            <div className="text-[10px] text-muted-foreground">{c.label}</div>
+          </div>
+        ))}
+      </div>
+
+      <div className="grid grid-cols-2 gap-4">
+        {/* نشاط إضافي */}
+        <div className="p-4 rounded-xl bg-card border border-border space-y-2">
+          <h3 className="text-xs font-semibold">نشاط إضافي</h3>
+          <div className="space-y-2">
+            {[
+              { label: "دقائق صوتية", value: totalVoice.toLocaleString(), icon: Mic, color: "text-success" },
+              { label: "التفاعلات", value: totalReactions.toLocaleString(), icon: Smile, color: "text-warning" },
+              { label: "مقاطع فيديو", value: "430", icon: Camera, color: "text-primary" },
+              { label: "روابط مضمنة", value: "3,210", icon: Link, color: "text-sky-500" },
+            ].map(s => (
+              <div key={s.label} className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <s.icon className={cn("size-3.5", s.color)} />
+                  <span className="text-xs text-muted-foreground">{s.label}</span>
+                </div>
+                <span className="text-xs font-medium">{s.value}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* الرسائل حسب النوع */}
+        <div className="p-4 rounded-xl bg-card border border-border space-y-2">
+          <h3 className="text-xs font-semibold">الرسائل حسب النوع</h3>
+          <div className="space-y-2">
+            {[
+              { label: "نصية", value: "38,400", pct: 70, color: "#22c55e" },
+              { label: "صور", value: "8,200", pct: 15, color: "#38bdf8" },
+              { label: "صوتية", value: "3,920", pct: 7, color: "#a855f7" },
+              { label: "ملفات", value: "2,600", pct: 5, color: "#f59e0b" },
+              { label: "ملصقات", value: "1,600", pct: 3, color: "#ef4444" },
+            ].map(t => (
+              <div key={t.label}>
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-muted-foreground">{t.label}</span>
+                  <span className="font-medium">{t.value}</span>
+                </div>
+                <div className="h-1.5 rounded-full bg-border overflow-hidden mt-0.5">
+                  <div className="h-full rounded-full" style={{ width: `${t.pct}%`, background: t.color }} />
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* نمو الأعضاء */}
+      <div className="p-4 rounded-xl bg-card border border-border space-y-3">
+        <h3 className="text-sm font-semibold">نمو الأعضاء (آخر 12 شهر)</h3>
+        <div className="h-36 flex items-end gap-1.5">
+          {[
+            { h: 30, label: "ينا" }, { h: 45, label: "فبر" }, { h: 38, label: "مار" },
+            { h: 55, label: "أبر" }, { h: 48, label: "ماي" }, { h: 65, label: "يون" },
+            { h: 60, label: "يول" }, { h: 78, label: "أغس" }, { h: 72, label: "سبت" },
+            { h: 90, label: "أكت" }, { h: 85, label: "نوف" }, { h: 100, label: "ديس" },
+          ].map((m, i) => (
+            <div key={i} className="flex-1 flex flex-col items-center gap-1">
+              <span className="text-[8px] text-muted-foreground">{m.h}</span>
+              <div className="w-full rounded-t-sm bg-primary/60 hover:bg-primary/80 transition-colors min-h-[4px]"
+                style={{ height: `${m.h}%` }} />
+              <span className="text-[8px] text-muted-foreground">{m.label}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* نشاط 24 ساعة + أكثر القنوات نشاطاً */}
+      <div className="grid grid-cols-2 gap-4">
+        <div className="p-4 rounded-xl bg-card border border-border space-y-3">
+          <h3 className="text-xs font-semibold">النشاط اليومي (24 س)</h3>
+          <div className="h-24 flex items-end gap-[2px]">
+            {[10,15,25,40,55,70,85,95,75,50,30,20,15,20,35,50,65,80,90,85,60,40,25,15].map((h, i) => (
+              <div key={i} className="flex-1 flex flex-col items-center justify-end">
+                <div className="w-full rounded-t-sm bg-success/50 hover:bg-success/70 transition-colors"
+                  style={{ height: `${h}%` }} />
+                {i % 4 === 0 && <span className="text-[6px] text-muted-foreground mt-0.5">{i}</span>}
+              </div>
+            ))}
+          </div>
+          <div className="text-[9px] text-muted-foreground text-center">ساعة (UTC)</div>
+        </div>
+
+        <div className="p-4 rounded-xl bg-card border border-border space-y-3">
+          <h3 className="text-xs font-semibold">أكثر القنوات نشاطاً</h3>
+          <div className="space-y-2">
+            {[
+              { name: "عام", msgs: 1240, color: "#22c55e" },
+              { name: "تطوير", msgs: 890, color: "#38bdf8" },
+              { name: "تصميم", msgs: 560, color: "#a855f7" },
+              { name: "صوتي", msgs: 340, color: "#f59e0b" },
+              { name: "فرص", msgs: 210, color: "#ef4444" },
+            ].map((ch, i) => {
+              const max = 1240;
+              return (
+                <div key={i} className="flex items-center gap-2">
+                  <span className="text-[11px] w-14 truncate">{ch.name}</span>
+                  <div className="flex-1 h-2 rounded-full bg-border overflow-hidden">
+                    <div className="h-full rounded-full transition-all" style={{ width: `${(ch.msgs / max) * 100}%`, background: ch.color }} />
+                  </div>
+                  <span className="text-[10px] text-muted-foreground w-10 text-left">{ch.msgs.toLocaleString()}</span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      {/* أعضاء + أيام + سجلات */}
+      <div className="grid grid-cols-3 gap-4">
+        {/* أكثر الأعضاء تفاعلاً */}
+        <div className="p-4 rounded-xl bg-card border border-border space-y-2 col-span-1">
+          <h3 className="text-xs font-semibold">أكثر 5 أعضاء تفاعلاً</h3>
+          <div className="space-y-1.5">
+            {[
+              { name: "أحمد", msgs: 3420, hue: 40 },
+              { name: "ليلى", msgs: 2800, hue: 210 },
+              { name: "يوسف", msgs: 2150, hue: 30 },
+              { name: "مريم", msgs: 1890, hue: 320 },
+              { name: "نور", msgs: 1320, hue: 260 },
+            ].map((u, i) => (
+              <div key={i} className="flex items-center gap-2">
+                <div className="size-5 rounded-full grid place-items-center text-[7px] font-semibold text-white shrink-0"
+                  style={{ background: `oklch(0.65 0.08 ${u.hue})` }}>{u.name.charAt(0)}</div>
+                <span className="text-xs flex-1 truncate">{u.name}</span>
+                <span className="text-[10px] text-muted-foreground">{u.msgs.toLocaleString()}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* أيام النشاط */}
+        <div className="p-4 rounded-xl bg-card border border-border space-y-2 col-span-1">
+          <h3 className="text-xs font-semibold">أيام النشاط</h3>
+          <div className="grid grid-cols-7 gap-[3px]">
+            {Array.from({ length: 35 }).map((_, i) => {
+              const intensity = Math.random();
+              return (
+                <div key={i} className="aspect-square rounded-sm"
+                  style={{ background: intensity > 0.7 ? "#22c55e" : intensity > 0.4 ? "#22c55e44" : "#22c55e15" }}
+                  title={`${Math.round(intensity * 100)}%`} />
+              );
+            })}
+          </div>
+          <div className="flex items-center gap-1 text-[8px] text-muted-foreground">
+            <span>أقل</span>
+            <div className="size-2 rounded-sm bg-[#22c55e15]" />
+            <div className="size-2 rounded-sm bg-[#22c55e44]" />
+            <div className="size-2 rounded-sm bg-[#22c55e]" />
+            <span>أكثر</span>
+          </div>
+        </div>
+
+        {/* سجل الأحداث */}
+        <div className="p-4 rounded-xl bg-card border border-border space-y-2 col-span-1">
+          <h3 className="text-xs font-semibold">آخر الأحداث</h3>
+          <div className="space-y-1.5">
+            {[
+              { event: "انضم أحمد", time: "قبل 5د" },
+              { event: "تم حذف رسالة", time: "قبل 12د" },
+              { event: "رفع ملف", time: "قبل 23د" },
+              { event: "مكالمة صوتية", time: "قبل 1س" },
+              { event: "تغيير الرتبة", time: "قبل 2س" },
+            ].map((e, i) => (
+              <div key={i} className="flex items-center justify-between">
+                <span className="text-[11px] truncate">{e.event}</span>
+                <span className="text-[9px] text-muted-foreground shrink-0">{e.time}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* إحصائيات الأداء */}
+      <div className="p-4 rounded-xl bg-card border border-border space-y-3">
+        <h3 className="text-sm font-semibold">أداء المجتمع</h3>
+        <div className="grid grid-cols-4 gap-4 text-center">
+          {[
+            { label: "معدل الرسائل/يوم", value: "1,824", change: "+12%", up: true },
+            { label: "معدل الأعضاء الجدد/أسبوع", value: "47", change: "+8%", up: true },
+            { label: "مدة الجلسة المعدل", value: "18د", change: "-3%", up: false },
+            { label: "نسبة التفاعل", value: "73%", change: "+5%", up: true },
+          ].map(m => (
+            <div key={m.label} className="p-3 rounded-lg bg-background border border-border">
+              <div className="text-[20px] font-bold">{m.value}</div>
+              <div className="text-[10px] text-muted-foreground mt-1">{m.label}</div>
+              <div className={cn("text-[9px] font-medium mt-0.5", m.up ? "text-success" : "text-destructive")}>{m.change}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </>
+  );
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   Legacy sub-components (used inside wrappers)
+   ══════════════════════════════════════════════════════════════════ */
+function NotificationsSection() {
+  const { id } = useParams<{ id: string }>();
+  const [notifLevel, setNotifLevel] = useState("all");
+  const [emailNotif, setEmailNotif] = useState(true);
+  const [pushNotif, setPushNotif] = useState(true);
+  const [sound, setSound] = useState(true);
+  const [vibration, setVibration] = useState(false);
+  const [desktopNotif, setDesktopNotif] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    api(`/api/servers/${id}`).then(srv => {
+      if (srv.notificationLevel) setNotifLevel(srv.notificationLevel);
+      if (srv.emailNotifications !== undefined) setEmailNotif(srv.emailNotifications);
+      if (srv.pushNotifications !== undefined) setPushNotif(srv.pushNotifications);
+      if (srv.soundEnabled !== undefined) setSound(srv.soundEnabled);
+      if (srv.vibrationEnabled !== undefined) setVibration(srv.vibrationEnabled);
+      if (srv.desktopNotifications !== undefined) setDesktopNotif(srv.desktopNotifications);
+    }).catch(() => {});
+  }, [id]);
+
+  async function handleSave() {
+    setSaving(true);
+    try {
+      await api(`/api/servers/${id}`, {
+        method: "PUT",
+        body: JSON.stringify({ notificationLevel: notifLevel, emailNotifications: emailNotif, pushNotifications: pushNotif, soundEnabled: sound, vibrationEnabled: vibration, desktopNotifications: desktopNotif }),
+      });
+    } catch (e) { console.error(e); }
+    setSaving(false);
+  }
+
+  return (
+    <>
+      <div><h2 className="text-lg font-semibold">الإشعارات</h2><p className="text-sm text-muted-foreground mt-1">إعدادات الإشعارات لأعضاء المجتمع.</p></div>
+      <Field label="مستوى الإشعارات الافتراضي">
+        <Select value={notifLevel} onChange={setNotifLevel} options={[
+          { value: "all", label: "جميع الرسائل" }, { value: "mentions", label: "فقط @منشن" }, { value: "silent", label: "لا شيء" },
+        ]} />
+      </Field>
+      <div className="space-y-4">
+        <h3 className="text-sm font-semibold">القنوات</h3>
+        {[
+          { label: "@منشن الدور", desc: "عندما يتم منشن رتبة معينة في أي قناة", checked: true },
+          { label: "الرسائل المثبتة", desc: "عند إضافة رسالة مثبتة جديدة", checked: false },
+          { label: "دعوات القنوات الصوتية", desc: "عند بدء مكالمة في قناة صوتية", checked: true },
+          { label: "الملفات المرفوعة", desc: "عند رفع ملفات جديدة", checked: false },
+        ].map((n, i) => (
+          <div key={i} className="flex items-center justify-between gap-4">
+            <div className="flex-1"><div className="text-sm">{n.label}</div><div className="text-xs text-muted-foreground">{n.desc}</div></div>
+            <Toggle checked={n.checked} onChange={() => {}} />
+          </div>
+        ))}
+      </div>
+      <div className="space-y-4">
+        <h3 className="text-sm font-semibold">الإرسال</h3>
+        {[
+          { label: "الإشعارات البريدية", desc: "إرسال ملخص يومي عبر البريد الإلكتروني", checked: emailNotif, onChange: setEmailNotif },
+          { label: "إشعارات الدفع", desc: "إرسال إشعارات فورية للهاتف", checked: pushNotif, onChange: setPushNotif },
+          { label: "الصوت", desc: "تشغيل صوت عند وصول إشعار", checked: sound, onChange: setSound },
+          { label: "الاهتزاز", desc: "تفعيل الاهتزاز مع الإشعارات", checked: vibration, onChange: setVibration },
+          { label: "الإشعارات الوصفية", desc: "إظهار معاينة الرسالة في الإشعار", checked: desktopNotif, onChange: setDesktopNotif },
+        ].map((n, i) => (
+          <div key={i} className="flex items-center justify-between gap-4">
+            <div className="flex-1"><div className="text-sm">{n.label}</div><div className="text-xs text-muted-foreground">{n.desc}</div></div>
+            <Toggle checked={n.checked} onChange={n.onChange} />
+          </div>
+        ))}
+      </div>
+      <div className="flex justify-end pt-4 border-t border-border">
+        <button onClick={handleSave} disabled={saving}
+          className="h-9 px-4 rounded-md bg-primary text-primary-foreground text-sm font-medium hover:opacity-90 disabled:opacity-40">
+          {saving ? "جاري الحفظ..." : "حفظ"}
+        </button>
+      </div>
+    </>
+  );
+}
+
+function AutomationSection() {
+  const { id } = useParams<{ id: string }>();
+  const [aiLevel, setAiLevel] = useState(3);
+  const [ghostMode, setGhostMode] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    api(`/api/servers/${id}`).then(srv => {
+      if (srv.ghostMode !== undefined) setGhostMode(srv.ghostMode);
+      if (srv.aiModerationLevel !== undefined) setAiLevel(srv.aiModerationLevel);
+    }).catch(() => {});
+  }, [id]);
+
+  async function handleSave() {
+    setSaving(true);
+    try {
+      await api(`/api/servers/${id}`, {
+        method: "PUT",
+        body: JSON.stringify({ ghostMode, aiModerationLevel: aiLevel }),
+      });
+    } catch (e) { console.error(e); }
+    setSaving(false);
+  }
+
+  return (
+    <>
+      <div><h2 className="text-lg font-semibold">الأتمتة</h2><p className="text-sm text-muted-foreground mt-1">إعدادات الأتمتة والفلترة الذكية في المجتمع.</p></div>
+      <div className="space-y-4">
+        {[
+          { label: "وضع الشبح", desc: "إخفاء حالة الاتصال عن الأعضاء العاديين", checked: ghostMode, onChange: setGhostMode },
+          { label: "فلتر المحتوى الحساس", desc: "حظر تلقائي للمحتوى الغير لائق", checked: true },
+          { label: "منع الروابط التلقائية", desc: "منع إرسال الروابط من الأعضاء الجدد", checked: false },
+          { label: "تأكيد البريد الإلكتروني", desc: "طلب تأكيد البريد قبل الكتابة", checked: true },
+          { label: "الترحيب التلقائي", desc: "إرسال رسالة ترحيب تلقائية للأعضاء الجدد", checked: true },
+          { label: "تنظيف القنوات الصوتية", desc: "إغلاق القنوات الصوتية الفارغة تلقائياً", checked: false },
+        ].map((n, i) => (
+          <div key={i} className="flex items-center justify-between gap-4">
+            <div className="flex-1"><div className="text-sm">{n.label}</div><div className="text-xs text-muted-foreground">{n.desc}</div></div>
+            <Toggle checked={n.checked} onChange={n.onChange || (() => {})} />
+          </div>
+        ))}
+      </div>
+      <Field label="مستوى الذكاء الاصطناعي">
+        <div className="space-y-2">
+          <Slider value={aiLevel} onChange={setAiLevel} min={1} max={5} />
+          <div className="flex justify-between text-[11px] text-muted-foreground">
+            <span>خفيف</span>
+            <span>{["خفيف", "معتدل", "متوسط", "صارم", "متطرف"][aiLevel - 1]}</span>
+            <span>صارم</span>
+          </div>
+        </div>
+      </Field>
+      <div className="flex justify-end pt-4">
+        <button onClick={handleSave} disabled={saving}
+          className="h-9 px-4 rounded-md bg-primary text-primary-foreground text-sm font-medium hover:opacity-90 disabled:opacity-40">
+          {saving ? "جاري الحفظ..." : "حفظ"}
+        </button>
+      </div>
+      <div className="p-4 rounded-xl bg-destructive/5 border border-destructive/20 space-y-3">
+        <h3 className="text-sm font-semibold text-destructive">منطقة الخطر</h3>
+        <p className="text-xs text-muted-foreground">هذه الإجراءات لا يمكن التراجع عنها.</p>
+        <div className="flex gap-2">
+          <button className="h-8 px-3 rounded-md border border-destructive/30 text-destructive text-xs hover:bg-destructive/10">نقل الملكية</button>
+          <button onClick={async () => { if (confirm("هل أنت متأكد؟")) await api(`/api/servers/${id}`, { method: "DELETE" }).then(() => window.location.href = "/app"); }}
+            className="h-8 px-3 rounded-md bg-destructive text-destructive-foreground text-xs font-medium hover:opacity-90">حذف المجتمع</button>
+        </div>
+      </div>
+    </>
+  );
+}
+
+function SecuritySection() {
+  const { id } = useParams<{ id: string }>();
+  const [e2ee, setE2ee] = useState(true);
+  const [e2eeStrict, setE2eeStrict] = useState(false);
+  const [loginAlerts, setLoginAlerts] = useState(true);
+  const [twoFactor, setTwoFactor] = useState(false);
+  const [keyRotation, setKeyRotation] = useState("30");
+  const [sessionTimeout, setSessionTimeout] = useState("60");
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    api(`/api/servers/${id}`).then(srv => {
+      if (srv.e2eeStrict !== undefined) setE2eeStrict(srv.e2eeStrict);
+      if (srv.keyRotationDays !== undefined) setKeyRotation(String(srv.keyRotationDays));
+      if (srv.sessionTimeout !== undefined) setSessionTimeout(String(srv.sessionTimeout));
+    }).catch(() => {});
+  }, [id]);
+
+  async function handleSave() {
+    setSaving(true);
+    try {
+      await api(`/api/servers/${id}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          e2eeStrict, keyRotationDays: Number(keyRotation), sessionTimeout: Number(sessionTimeout),
+          twoFactorEnabled: twoFactor, loginAlerts,
+        }),
+      });
+    } catch (e) { console.error(e); }
+    setSaving(false);
+  }
+
+  return (
+    <>
+      <div><h2 className="text-lg font-semibold">الأمان</h2><p className="text-sm text-muted-foreground mt-1">إعدادات الأمان والتشفير للمجتمع.</p></div>
+      <div className="space-y-4">
+        {[
+          { label: "التشفير من طرف إلى طرف", desc: "تشفير الرسائل في القنوات النصية", checked: e2ee, onChange: setE2ee },
+          { label: "الوضع الصارم لـ E2EE", desc: "منع إرسال الرسائل بدون تشفير", checked: e2eeStrict, onChange: setE2eeStrict },
+          { label: "تقارير تسجيل الدخول", desc: "إشعار عند تسجيل دخول جديد من جهاز غير معروف", checked: loginAlerts, onChange: setLoginAlerts },
+          { label: "المصادقة الثنائية للمشرفين", desc: "طلب 2FA للمشرفين عند الدخول", checked: twoFactor, onChange: setTwoFactor },
+        ].map((n, i) => (
+          <div key={i} className="flex items-center justify-between gap-4">
+            <div className="flex-1"><div className="text-sm">{n.label}</div><div className="text-xs text-muted-foreground">{n.desc}</div></div>
+            <Toggle checked={n.checked} onChange={n.onChange} />
+          </div>
+        ))}
+      </div>
+      <Field label="تدوير المفاتيح (أيام)">
+        <Select value={keyRotation} onChange={setKeyRotation} options={[
+          { value: "7", label: "كل 7 أيام" }, { value: "14", label: "كل 14 يوم" }, { value: "30", label: "كل 30 يوم" }, { value: "90", label: "كل 90 يوم" },
+        ]} />
+      </Field>
+      <Field label="مهلة الجلسة">
+        <Select value={sessionTimeout} onChange={setSessionTimeout} options={[
+          { value: "30", label: "30 دقيقة" }, { value: "60", label: "ساعة" }, { value: "240", label: "4 ساعات" }, { value: "1440", label: "24 ساعة" },
+        ]} />
+      </Field>
+      <div className="p-4 rounded-xl bg-card border border-border space-y-3">
+        <h3 className="text-sm font-semibold">سجل التدقيق</h3>
+        <p className="text-xs text-muted-foreground">آخر الإجراءات الإدارية في المجتمع.</p>
+        <div className="space-y-2">
+          {[
+            { action: "تم تغيير اسم القناة #عام", by: "ليلى الأنصاري", time: "منذ ساعة" },
+            { action: "تم تعيين يوسف الحاج مشرفاً", by: "أحمد المنصور", time: "منذ 3 ساعات" },
+            { action: "تم حذف رسالة في #تطوير", by: "مريم قاسم", time: "منذ 5 ساعات" },
+            { action: "تم طرد أحمد الفهد", by: "ليلى الأنصاري", time: "أمس" },
+          ].map((log, i) => (
+            <div key={i} className="flex items-center justify-between py-1.5 border-b border-border last:border-0">
+              <div className="min-w-0">
+                <div className="text-sm truncate">{log.action}</div>
+                <div className="text-[11px] text-muted-foreground">بواسطة {log.by}</div>
+              </div>
+              <span className="text-[10px] text-muted-foreground shrink-0">{log.time}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+      <div className="flex justify-end gap-2 pt-4 border-t border-border">
+        <button onClick={handleSave} disabled={saving}
+          className="h-9 px-4 rounded-md bg-primary text-primary-foreground text-sm font-medium hover:opacity-90 disabled:opacity-40">
+          {saving ? "جاري الحفظ..." : "حفظ التغييرات"}
+        </button>
+      </div>
+    </>
+  );
+}
